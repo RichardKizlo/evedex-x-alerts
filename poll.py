@@ -7,27 +7,54 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-FEED_URL = os.environ.get("FEED_URL", "https://fxtwitter.com/EVEDEX/feed.xml")
+DEFAULT_FEEDS = [
+    "https://fxtwitter.com/EVEDEX/feed.xml",
+    "https://fixupx.com/EVEDEX/feed.xml",
+    "https://fxtwitter.com/evedex/feed.xml",
+    "https://fixupx.com/evedex/feed.xml",
+]
+FEED_URL = os.environ.get("FEED_URL")
 STATE_PATH = Path(os.environ.get("STATE_FILE", "state.json"))
 MAX_FIRST_RUN = 3
 SNIPPET_LEN = 280
 KEEP_SEEN = 500
+REQUEST_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/rss+xml, application/xml, text/xml, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+}
 
 
 def http_get(url: str, timeout: int = 30) -> bytes:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "evedex-alerts/1.0 (RSS poller)",
-            "Accept": "application/rss+xml, application/xml, text/xml, */*",
-        },
-    )
+    req = urllib.request.Request(url, headers=REQUEST_HEADERS)
     with urllib.request.urlopen(req, timeout=timeout) as response:
         return response.read()
+
+
+def fetch_feed() -> bytes:
+    urls = [FEED_URL] if FEED_URL else list(DEFAULT_FEEDS)
+    errors: list[str] = []
+    for url in urls:
+        for attempt in range(3):
+            try:
+                data = http_get(url)
+                if data.lstrip().startswith(b"<?xml") or b"<rss" in data[:200]:
+                    print(f"feed ok {url}")
+                    return data
+                errors.append(f"{url}: not RSS ({data[:80]!r})")
+                break
+            except Exception as exc:
+                errors.append(f"{url} try {attempt + 1}: {exc}")
+                time.sleep(1 + attempt)
+    raise RuntimeError("All feed sources failed: " + " | ".join(errors))
 
 
 def post_id_from_link(link: str) -> str | None:
@@ -112,7 +139,7 @@ def main() -> int:
         print("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID", file=sys.stderr)
         return 1
 
-    items = parse_feed(http_get(FEED_URL))
+    items = parse_feed(fetch_feed())
     if not items:
         print("No posts in feed", file=sys.stderr)
         return 1
